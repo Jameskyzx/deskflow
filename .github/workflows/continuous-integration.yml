@@ -533,3 +533,34 @@ jobs:
           -H "X-GitHub-Api-Version: 2022-11-28" \
           https://api.github.com/repos/deskflow/homebrew-tap/dispatches \
           -d '{"event_type":"update_tap"}'
+
+  fork-release:
+    needs: ci-passed
+    if: startsWith(github.ref, 'refs/heads/feat/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Windows and macOS packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: package-deskflow-@(windows|macos)-*
+          merge-multiple: true
+          path: dist
+
+      - name: Publish prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}-build
+        run: |
+          TAG="${TAG//\//-}"
+          ls -la dist
+          gh release delete "$TAG" --cleanup-tag --yes || true
+          gh release create "$TAG" dist/* \
+            --prerelease \
+            --target "${{ github.sha }}" \
+            --title "File clipboard test build (${GITHUB_SHA::8})" \
+            --notes "Test build of ${{ github.ref_name }}. Windows: the .msi for x64. macOS: the .dmg for arm64 (Apple silicon) or x64 (Intel)."
