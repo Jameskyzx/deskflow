@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <filesystem>
+
 #include "deskflow/IClipboard.h"
 
 #include <Carbon/Carbon.h>
@@ -38,6 +40,11 @@ public:
 
 private:
   void clearConverters();
+
+  //! Files copied in Finder, as public.file-url items
+  std::vector<std::filesystem::path> copiedFiles() const;
+  //! Unpack received files and publish them as public.file-url items
+  void addFiles(const std::string &data);
 
 private:
   using ConverterList = std::vector<IOSXClipboardConverter *>;

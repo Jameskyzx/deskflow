@@ -9,11 +9,20 @@
 
 #include "arch/ArchException.h"
 #include "base/Log.h"
+#include "deskflow/FileClipboard.h"
 #include "platform/OSXClipboardBMPConverter.h"
 #include "platform/OSXClipboardHTMLConverter.h"
 #include "platform/OSXClipboardTextConverter.h"
 #include "platform/OSXClipboardUTF16Converter.h"
 #include "platform/OSXClipboardUTF8Converter.h"
+
+#include <climits>
+
+using deskflow::FileClipboard;
+
+namespace {
+const CFStringRef kFileUrlFlavor = CFSTR("public.file-url");
+}
 
 //
 // OSXClipboard
@@ -87,6 +96,10 @@ void OSXClipboard::add(Format format, const std::string &data)
     LOG_DEBUG("format of data to be added to clipboard was kBitmap");
   } else if (format == IClipboard::Format::HTML) {
     LOG_DEBUG("format of data to be added to clipboard was kHTML");
+  } else if (format == IClipboard::Format::Files) {
+    LOG_DEBUG("format of data to be added to clipboard was kFiles");
+    addFiles(data);
+    return;
   }
 
   for (ConverterList::const_iterator index = m_converters.begin(); index != m_converters.end(); ++index) {
@@ -136,6 +149,20 @@ bool OSXClipboard::has(Format format) const
   if (m_pboard == nullptr)
     return false;
 
+  if (format == IClipboard::Format::Files) {
+    ItemCount count = 0;
+    PasteboardGetItemCount(m_pboard, &count);
+    for (ItemCount i = 1; i <= count; ++i) {
+      PasteboardItemID item;
+      PasteboardFlavorFlags flags;
+      if (PasteboardGetItemIdentifier(m_pboard, static_cast<CFIndex>(i), &item) == noErr &&
+          PasteboardGetItemFlavorFlags(m_pboard, item, kFileUrlFlavor, &flags) == noErr) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   PasteboardItemID item;
   PasteboardGetItemIdentifier(m_pboard, (CFIndex)1, &item);
 
@@ -164,6 +191,15 @@ std::string OSXClipboard::get(Format format) const
 
   if (m_pboard == nullptr)
     return result;
+
+  if (format == IClipboard::Format::Files) {
+    const auto files = copiedFiles();
+    if (files.empty())
+      return result;
+    if (auto packed = FileClipboard::pack(files, FileClipboard::kMaxPackBytes))
+      result = std::move(*packed);
+    return result;
+  }
 
   PasteboardGetItemIdentifier(m_pboard, (CFIndex)1, &item);
 
@@ -208,6 +244,75 @@ std::string OSXClipboard::get(Format format) const
     CFRelease(buffer);
 
   return converter->toIClipboard(result);
+}
+
+std::vector<std::filesystem::path> OSXClipboard::copiedFiles() const
+{
+  std::vector<std::filesystem::path> files;
+  ItemCount count = 0;
+  if (PasteboardGetItemCount(m_pboard, &count) != noErr)
+    return files;
+
+  for (ItemCount i = 1; i <= count; ++i) {
+    PasteboardItemID item;
+    CFDataRef data = nullptr;
+    if (PasteboardGetItemIdentifier(m_pboard, static_cast<CFIndex>(i), &item) != noErr ||
+        PasteboardCopyItemFlavorData(m_pboard, item, kFileUrlFlavor, &data) != noErr || data == nullptr) {
+      continue;
+    }
+
+    // Finder publishes file reference URLs (file:///.file/id=...), resolve them to a path
+    CFURLRef url = CFURLCreateWithBytes(
+        kCFAllocatorDefault, CFDataGetBytePtr(data), CFDataGetLength(data), kCFStringEncodingUTF8, nullptr
+    );
+    CFRelease(data);
+    if (url == nullptr)
+      continue;
+    CFURLRef pathUrl = CFURLCreateFilePathURL(kCFAllocatorDefault, url, nullptr);
+    CFRelease(url);
+    if (pathUrl == nullptr)
+      continue;
+
+    char path[PATH_MAX * 4];
+    if (CFURLGetFileSystemRepresentation(pathUrl, true, reinterpret_cast<UInt8 *>(path), sizeof(path))) {
+      files.emplace_back(FileClipboard::fromUtf8(path));
+    }
+    CFRelease(pathUrl);
+  }
+
+  LOG_DEBUG("found %zu copied file(s) on the pasteboard", files.size());
+  return files;
+}
+
+void OSXClipboard::addFiles(const std::string &data)
+{
+  const auto paths = FileClipboard::unpack(data);
+
+  // the first file shares item 0 with the text, like a copy in Finder does
+  uintptr_t itemIndex = 0;
+  for (const auto &path : paths) {
+    const auto utf8 = FileClipboard::toUtf8(path);
+    std::error_code ec;
+    const bool isDirectory = std::filesystem::is_directory(path, ec);
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(
+        kCFAllocatorDefault, reinterpret_cast<const UInt8 *>(utf8.data()), static_cast<CFIndex>(utf8.size()),
+        isDirectory
+    );
+    if (url == nullptr)
+      continue;
+    CFDataRef urlData = CFURLCreateData(kCFAllocatorDefault, url, kCFStringEncodingUTF8, true);
+    CFRelease(url);
+    if (urlData == nullptr)
+      continue;
+
+    auto itemID = reinterpret_cast<PasteboardItemID>(itemIndex++);
+    const OSStatus err = PasteboardPutItemFlavor(m_pboard, itemID, kFileUrlFlavor, urlData, kPasteboardFlavorNoFlags);
+    CFRelease(urlData);
+    if (err != noErr) {
+      LOG_WARN("failed to put received file on the clipboard: error %i", err);
+    }
+  }
+  LOG_DEBUG("put %zu received file(s) on the clipboard", paths.size());
 }
 
 void OSXClipboard::clearConverters()

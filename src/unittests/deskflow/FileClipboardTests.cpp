@@ -19,7 +19,7 @@ namespace {
 
 fs::path dirPath(const QTemporaryDir &dir)
 {
-  return fs::path(dir.path().toStdU16String());
+  return FileClipboard::fromUtf8(dir.path().toStdString());
 }
 
 void writeFile(const fs::path &path, const std::string &data)

@@ -43,6 +43,12 @@ public:
     Directory = 1
   };
 
+  //! Largest payload a platform clipboard packs when files are copied
+  /*!
+  The server's clipboard size limit still applies on top of this.
+  */
+  static constexpr size_t kMaxPackBytes = 512 * 1024 * 1024;
+
   struct Entry
   {
     Kind kind = Kind::File;

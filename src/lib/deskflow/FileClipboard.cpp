@@ -359,7 +359,7 @@ fs::path FileClipboard::defaultReceiveRoot()
   auto base = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
   if (base.isEmpty())
     base = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
-  return fs::path(base.toStdU16String()) / "Deskflow Clipboard";
+  return fromUtf8(base.toStdString()) / "Deskflow Clipboard";
 }
 
 std::vector<fs::path> FileClipboard::unpack(const std::string &payload)
